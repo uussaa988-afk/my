@@ -870,8 +870,8 @@ main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
           </label>
         </div>
         <div class="search-wrap">
-          <label for="section-search" class="visually-hidden">Поиск по вопросам и ответам</label>
-          <input type="search" id="section-search" class="search-input" placeholder="Поиск по вопросам и ответам..." autocomplete="off">
+          <label for="section-search" class="visually-hidden">Поиск по номеру, вопросу или ответу</label>
+          <input type="search" id="section-search" class="search-input" placeholder="Поиск по номеру (напр. 181), вопросу или ответу..." autocomplete="off">
           <button type="button" id="search-clear-btn" class="search-clear hidden" aria-label="Очистить поиск" onclick="clearSearch()">&times;</button>
         </div>
         <div id="search-results-area" class="hidden"></div>
@@ -1330,7 +1330,10 @@ function handleSearchInput(rawVal) {
 
   clearBtn.classList.toggle('hidden', query.length === 0);
 
-  if (query.length < 2) {
+  const numMatch = query.match(/^[#№]?\s*(\d+)$/);
+  const targetNum = numMatch ? Number(numMatch[1]) : null;
+
+  if (targetNum === null && query.length < 2) {
     resArea.classList.add('hidden');
     resArea.innerHTML = '';
     grid.style.display = 'grid';
@@ -1343,16 +1346,30 @@ function handleSearchInput(rawVal) {
   const data = subjectCache[currentSubject];
   if (!data) return;
 
-  const qLow = query.toLowerCase();
-  const matches = [];
+  const qLow = (targetNum !== null ? String(targetNum) : query).toLowerCase();
+  const exactGlobal = [];
+  const exactLocal = [];
+  const textMatches = [];
+  let globalNum = 0;
+
   data.forEach((sec, si) => {
     sec.questions.forEach(q => {
-      const inQ = q.question.toLowerCase().includes(qLow);
-      const inOpts = q.options.some(o => o.toLowerCase().includes(qLow));
-      if (inQ || inOpts) matches.push({ ...q, secIdx: si, secTitle: sec.title });
+      globalNum++;
+      const isGlobalHit = targetNum !== null && globalNum === targetNum;
+      const isLocalHit = targetNum !== null && q.id === targetNum && !isGlobalHit;
+      if (isGlobalHit) {
+        exactGlobal.push({ ...q, secIdx: si, secTitle: sec.title, globalNum, hitType: 'global' });
+      } else if (isLocalHit) {
+        exactLocal.push({ ...q, secIdx: si, secTitle: sec.title, globalNum, hitType: 'local' });
+      } else if (targetNum === null || String(targetNum).length >= 2) {
+        const inQ = q.question.toLowerCase().includes(qLow);
+        const inOpts = q.options.some(o => o.toLowerCase().includes(qLow));
+        if (inQ || inOpts) textMatches.push({ ...q, secIdx: si, secTitle: sec.title, globalNum, hitType: 'text' });
+      }
     });
   });
 
+  const matches = [...exactGlobal, ...exactLocal, ...textMatches];
   lastSearchMatches = matches;
   grid.style.display = 'none';
   resetArea.style.display = 'none';
@@ -1364,13 +1381,23 @@ function handleSearchInput(rawVal) {
   }
 
   const shown = matches.slice(0, 50);
-  const itemsHtml = shown.map(m => `
-    <div class="search-item">
-      <div class="si-q">${m.id}. ${highlightMatch(m.question, query)}</div>
-      <div class="si-a">✓ ${highlightMatch(m.options[m.correct] || '', query)}</div>
-      <div class="si-sec">${escHtml(m.secTitle)}</div>
-    </div>
-  `).join('');
+  const itemsHtml = shown.map(m => {
+    const numLabel = m.hitType === 'global'
+      ? `<mark>№${m.globalNum}</mark>`
+      : `№${m.globalNum}`;
+    const qHtml = m.hitType === 'text' ? highlightMatch(m.question, qLow) : escHtml(m.question);
+    const aHtml = m.hitType === 'text' ? highlightMatch(m.options[m.correct] || '', qLow) : escHtml(m.options[m.correct] || '');
+    const localNote = m.globalNum !== m.id
+      ? (m.hitType === 'local' ? ` · <mark>#${m.id} в разделе</mark>` : ` · #${m.id} в разделе`)
+      : '';
+    return `
+      <div class="search-item">
+        <div class="si-q">${numLabel}. ${qHtml}</div>
+        <div class="si-a">✓ ${aHtml}</div>
+        <div class="si-sec">${escHtml(m.secTitle)}${localNote}</div>
+      </div>
+    `;
+  }).join('');
 
   resArea.innerHTML = `
     <div class="search-results-bar">
