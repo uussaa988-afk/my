@@ -702,9 +702,10 @@ main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .btn-primary:hover { background: var(--accent); }
 
 #timer-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; font-size: 0.88rem; font-weight: 600; letter-spacing: 0.5px; }
-#timer-bar .timer-text { white-space: nowrap; min-width: 4.5ch; text-align: right; font-variant-numeric: tabular-nums; }
+#timer-bar .timer-text { white-space: nowrap; min-width: 3.5ch; text-align: right; font-variant-numeric: tabular-nums; }
 .timer-progress { flex: 1; height: 6px; background: rgba(255, 255, 255, 0.12); border-radius: 3px; overflow: hidden; }
-.timer-progress span { display: block; height: 100%; border-radius: 3px; transition: width 1s linear, background 1s ease; }
+.timer-progress span { display: block; height: 100%; border-radius: 3px; transition: width 1s linear, background 0.5s ease; }
+#timer-bar.paused { opacity: 0.4; }
 
 /* ---- RESULTS ---- */
 .results-card { text-align: center; animation: fadeUp 0.35s ease; }
@@ -789,6 +790,7 @@ main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
     z-index: 10;
   }
   .btn { padding: 12px 20px; font-size: 0.84rem; }
+  .quiz-meta { gap: 10px; }
   .quiz-header .counter { font-size: 0.82rem; }
   .results-card .stats { gap: 24px; }
   .results-card h2 { font-size: 1.5rem; }
@@ -861,8 +863,8 @@ main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
           </div>
         </div>
         <div id="timer-bar" class="hidden">
-          <div class="timer-progress"><span id="timer-progress-bar"></span></div>
-          <span class="timer-text" id="timer-text"></span>
+          <div class="timer-progress"><span id="q-timer-progress-bar"></span></div>
+          <span class="timer-text" id="q-timer-text"></span>
         </div>
         <div class="progress-top"><span id="q-progress"></span></div>
         <div class="q-card" id="q-card">
@@ -953,8 +955,8 @@ const SUBJECTS = {
   ped_english: { name: "Английский язык", count: 200, course: 1 },
   ped_med_history: { name: "История медицины", count: 190, course: 1 },
   ped_history: { name: "История России", count: 1001, course: 1 },
-  ped_lor: { name: "ЛОР", count: 428, course: 4 },
-  ped_neurology: { name: "Неврология и Нейрохирургия", count: 167, course: 4 },
+  ped_lor: { name: "ЛОР", count: 428, course: 4, zachet: true },
+  ped_neurology: { name: "Неврология и Нейрохирургия", count: 167, course: 4, zachet: true },
   ped_radiology: { name: "Лучевая диагностика", count: 300, course: 4 }
 };
 
@@ -968,6 +970,13 @@ const CATEGORIES = {
     subjects: ['ped_biology', 'ped_philosophy', 'ped_histology_zachet', 'ped_english', 'ped_med_history', 'ped_history', 'ped_anatomy', 'ped_histology', 'ped_physiology', 'ped_biophysics', 'ped_medinfo', 'ped_pharmacology', 'ped_internal_med', 'ped_diseases', 'topanat', 'topanat_zachet', 'ped_immunology', 'ped_pathophys', 'ped_propaedeutics', 'ped_lor', 'ped_neurology', 'ped_radiology']
   }
 };
+
+function getTestCount(subjKey = currentSubject) {
+  const s = SUBJECTS[subjKey];
+  if (!s) return 80;
+  const isZachet = Boolean(s.zachet) || /зач[её]т/i.test(s.name);
+  return Math.min(s.count, isZachet ? 60 : 80);
+}
 
 function getAvailableCourses(catKey = currentCategory) {
   const set = new Set();
@@ -1020,9 +1029,10 @@ let currentIdx = 0;
 let answers = {};
 let multiSelection = {};
 let mode = '';
+const QUESTION_TIME = 30;
 let timerInterval = null;
-let timerSeconds = 0;
-let timerTotal = 0;
+let qTimerSeconds = QUESTION_TIME;
+let qTimerIdx = -1;
 let sectionIdx = -1;
 let autoAdvanceTimer = null;
 let searchDebounceTimer = null;
@@ -1317,7 +1327,7 @@ function renderHome() {
   }
 
   document.getElementById('mode-selector').innerHTML = `
-    <button type="button" class="pill-btn solid" onclick="startAll()">Начать тест (80)</button>
+    <button type="button" class="pill-btn solid" onclick="startAll()">Начать тест (${getTestCount(currentSubject)})</button>
     <button type="button" class="pill-btn outline" onclick="startAllRandom()">Случайные вопросы</button>
     <button type="button" class="pill-btn outline" onclick="showSections()">Содержание</button>
     ${wrong > 0 ? `<button type="button" class="pill-btn danger-outline" onclick="startSubjectErrors()">Ошибки &bull; ${wrong}</button>` : ''}
@@ -1548,9 +1558,8 @@ async function startAll() {
     mode = 'all';
     const all = [];
     data.forEach((sec, i) => sec.questions.forEach(q => all.push({ ...q, secIdx: i })));
-    quizQuestions = shuffle(all).slice(0, 80);
-    timerSeconds = 80 * 60;
-    timerTotal = 80 * 60;
+    const targetCount = getTestCount(subjectKey);
+    quizQuestions = shuffle(all).slice(0, targetCount);
     startQuiz();
     timerInterval = setInterval(tickTimer, 1000);
   } catch (e) {
@@ -1604,26 +1613,53 @@ function startQuiz() {
   currentIdx = 0;
   answers = {};
   multiSelection = {};
+  qTimerSeconds = QUESTION_TIME;
+  qTimerIdx = -1;
   setScreen('quiz');
   renderQuestion();
 }
 
-function getTimerColor(sec) {
-  if (sec > 20 * 60) return 'var(--green)';
-  if (sec > 10 * 60) return 'var(--yellow)';
+function getQTimerColor(sec) {
+  if (sec > 12) return 'var(--green)';
+  if (sec > 5) return 'var(--yellow)';
   return 'var(--red)';
 }
+function updateQuestionTimerUI(snap = false) {
+  const wrap = document.getElementById('timer-bar');
+  const bar = document.getElementById('q-timer-progress-bar');
+  const txt = document.getElementById('q-timer-text');
+  if (!wrap || !bar || !txt) return;
+  const answered = answers[currentIdx] !== undefined;
+  wrap.classList.toggle('paused', answered);
+  const sec = Math.max(0, qTimerSeconds);
+  const color = getQTimerColor(sec);
+  const pct = Math.max(0, sec / QUESTION_TIME * 100);
+  if (snap) {
+    bar.style.transition = 'none';
+    bar.style.width = pct + '%';
+    bar.style.background = color;
+    void bar.offsetWidth;
+    bar.style.transition = '';
+  } else {
+    bar.style.width = pct + '%';
+    bar.style.background = color;
+  }
+  txt.style.color = answered ? 'var(--dim)' : color;
+  txt.textContent = answered && sec === 0 ? '—' : `${sec}с`;
+}
 function tickTimer() {
-  timerSeconds--;
-  const m = Math.floor(timerSeconds / 60);
-  const s = timerSeconds % 60;
-  const color = getTimerColor(timerSeconds);
-  const pct = Math.max(0, timerSeconds / timerTotal * 100);
-  const bar = document.getElementById('timer-progress-bar');
-  const txt = document.getElementById('timer-text');
-  if (bar) { bar.style.width = pct + '%'; bar.style.background = color; }
-  if (txt) { txt.style.color = color; txt.textContent = `${String(m).padStart(2, '0')}:${s.toString().padStart(2, '0')}`; }
-  if (timerSeconds <= 0) { clearInterval(timerInterval); timerInterval = null; showResults(); }
+  if (answers[currentIdx] !== undefined) return;
+  qTimerSeconds--;
+  updateQuestionTimerUI(false);
+  if (qTimerSeconds <= 0) {
+    const q = quizQuestions[currentIdx];
+    if (q) {
+      answers[currentIdx] = isMultiQuestion(q) ? [] : -1;
+      saveProgress(q.secIdx, q.id, false);
+    }
+    if (currentIdx < quizQuestions.length - 1) nextQ();
+    else showResults();
+  }
 }
 
 function isMultiQuestion(q) {
@@ -1641,6 +1677,9 @@ function isAnswerCorrect(q, ans) {
   return ans === dc;
 }
 function formatAnswerText(opts, val, letters) {
+  if (val === -1 || (Array.isArray(val) && val.length === 0)) {
+    return 'Время вышло (нет ответа)';
+  }
   if (Array.isArray(val)) {
     return val.map(i => `${letters[i] || (i + 1)} &mdash; ${escHtml(opts[i])}`).join('; ');
   }
@@ -1678,15 +1717,14 @@ function renderQuestion() {
 
   const timerVisible = mode === 'all';
   document.getElementById('timer-bar').classList.toggle('hidden', !timerVisible);
-  if (timerVisible && timerSeconds > 0) {
-    const color = getTimerColor(timerSeconds);
-    const pct = Math.max(0, timerSeconds / timerTotal * 100);
-    const bar = document.getElementById('timer-progress-bar');
-    const txt = document.getElementById('timer-text');
-    if (bar) { bar.style.width = pct + '%'; bar.style.background = color; }
-    const m = Math.floor(timerSeconds / 60);
-    const s = timerSeconds % 60;
-    if (txt) { txt.style.color = color; txt.textContent = `${String(m).padStart(2, '0')}:${s.toString().padStart(2, '0')}`; }
+  if (timerVisible) {
+    let snap = false;
+    if (qTimerIdx !== currentIdx) {
+      qTimerIdx = currentIdx;
+      qTimerSeconds = answers[currentIdx] === undefined ? QUESTION_TIME : 0;
+      snap = true;
+    }
+    updateQuestionTimerUI(snap);
   }
 
   const letters = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
